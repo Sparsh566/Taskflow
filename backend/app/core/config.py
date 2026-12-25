@@ -1,4 +1,3 @@
-import os
 import secrets
 from typing import Annotated, List, Optional, Literal
 from pydantic import field_validator
@@ -45,6 +44,8 @@ class Settings(BaseSettings):
     SUPABASE_JWT_SECRET: Optional[str] = None  # Optional legacy HS256 fallback
     SUPABASE_JWKS_URL: Optional[str] = None  # Auto-derived from SUPABASE_URL if unset
     SUPABASE_STORAGE_BUCKET: str = "taskflow-evidence"
+    MAX_EVIDENCE_FILE_SIZE_BYTES: int = 25 * 1024 * 1024  # 25 MB
+    SIGNED_URL_EXPIRES_SECONDS: int = 300  # 5 minutes
 
     # Admin bootstrap (env-only; never hardcoded defaults)
     INITIAL_ADMIN_EMAIL: Optional[str] = None

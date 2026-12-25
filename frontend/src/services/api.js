@@ -125,6 +125,29 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
+  uploadEvidenceFile: async (taskId, file, title = null) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    if (title) formData.append('title', title);
+    const response = await fetch(`${API_BASE}/tasks/${taskId}/evidence/upload`, {
+      method: 'POST',
+      headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+      body: formData,
+    });
+    if (!response.ok) {
+      let detail = 'Evidence file upload failed';
+      try {
+        const err = await response.json();
+        detail = err.detail || JSON.stringify(err);
+      } catch {
+        detail = response.statusText;
+      }
+      throw new Error(detail);
+    }
+    return response.json();
+  },
+  getEvidenceDownloadUrl: (taskId, documentId) =>
+    request(`/tasks/${taskId}/evidence/${documentId}/download-url`),
   getVerificationSummary: (taskId) =>
     request(`/tasks/${taskId}/verification-summary`),
   reviewTask: (taskId, data) =>

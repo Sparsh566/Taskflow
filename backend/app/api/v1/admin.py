@@ -1,6 +1,5 @@
 import time
 from datetime import datetime, timezone
-from typing import List, Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy import text
@@ -14,7 +13,7 @@ from app.models.entities import (
 )
 from app.models.enums import UserRole
 from app.schemas.api_schemas import (
-    UserCreate, UserRead, AdminUserUpdateRole,
+    UserCreate, AdminUserUpdateRole,
     AdminUserUpdateStatus, AdminResetPassword, MasterVaultLoginRequest, Token
 )
 

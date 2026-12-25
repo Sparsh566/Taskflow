@@ -1,8 +1,7 @@
 import re
-from typing import List, Optional
+from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from sqlalchemy import func
 
 from app.core.database import get_db
 from app.models.entities import Workspace, WorkspaceMember, User, Task

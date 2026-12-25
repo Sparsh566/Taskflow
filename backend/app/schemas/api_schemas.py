@@ -228,6 +228,8 @@ class SubmitEvidenceRequest(BaseModel):
 class EvidenceDocumentRead(DocumentItem):
     id: str
     evidence_id: str
+    storage_path: Optional[str] = None
+    sha256_hash: Optional[str] = None
     created_at: datetime
     class Config:
         from_attributes = True

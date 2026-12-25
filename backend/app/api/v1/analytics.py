@@ -1,13 +1,11 @@
 from datetime import datetime, timezone
-from typing import Dict, Any, List
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
-from sqlalchemy import func
 from app.core.database import get_db
 from app.models.entities import Task, TaskAssignee, User, Department, VerificationReview
 from app.models.enums import TaskStatus, VerificationStatus, UserRole
 from app.schemas.api_schemas import ManagerDashboardMetrics
-from app.api.deps import get_current_user, require_manager_or_admin
+from app.api.deps import require_manager_or_admin
 
 router = APIRouter(prefix="/analytics", tags=["Analytics & Reporting"])
 

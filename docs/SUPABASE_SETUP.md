@@ -78,3 +78,13 @@ Create separate Supabase projects for:
 - `VITE_SUPABASE_URL=https://<ref>.supabase.co`
 - `VITE_SUPABASE_ANON_KEY=<public anon key>`
 - `VITE_DEMO_MODE=false`
+
+---
+
+## 7. Create Your First Production Admin Account (With MFA)
+
+The legacy hidden-URL vault (`/vault-gateway-k7v/auth`) is **disabled (`404`) in staging/production**. Production admins authenticate exclusively through **Supabase Auth + MFA (`aal2`)**:
+
+1. Create your admin account in **Supabase → Authentication → Users → Add user** (use a brand-new strong password). Copy the user's **UUID** (`SUPABASE_AUTH_ID`).
+2. Enroll **MFA (TOTP)** on that account so Supabase issues `aal2` tokens.
+3. Link the account in TaskFlow's `users` table (either run `backend/scripts/bootstrap_admin.py` with `ADMIN_EMAIL` and `SUPABASE_AUTH_ID`, or insert/update the row in Supabase **SQL Editor** with `role = 'ADMIN'` and `supabase_auth_id = '<UUID>'`).

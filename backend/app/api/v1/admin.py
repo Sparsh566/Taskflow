@@ -22,6 +22,12 @@ vault_router = APIRouter(prefix="/vault-gateway-k7v", tags=["Master Security Vau
 
 @vault_router.post("/auth", response_model=Token)
 def master_vault_authenticate(payload: MasterVaultLoginRequest, db: Session = Depends(get_db)):
+    if settings.ENVIRONMENT in ("staging", "production"):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Not found",
+        )
+
     admin_id = payload.admin_id.strip().lower()
     user = db.query(User).filter(User.email.ilike(admin_id), User.role == UserRole.ADMIN).first()
 

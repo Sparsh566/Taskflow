@@ -2,6 +2,7 @@ from typing import List
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import decode_access_token
 from app.models.entities import Task, User, Workspace, WorkspaceMember
@@ -26,12 +27,20 @@ def get_current_user(
     if not user_id:
         raise credentials_exception
 
-    user = db.query(User).filter(User.id == user_id).first()
-    # For Supabase-authenticated tokens, allow lookup by verified email claim if IDs differ
-    if user is None and payload.get("_auth_source") == "supabase":
-        email = payload.get("email")
-        if email:
-            user = db.query(User).filter(User.email.ilike(email)).first()
+    auth_source = payload.get("_auth_source", "taskflow")
+    user = None
+
+    if auth_source == "supabase":
+        user = db.query(User).filter(User.supabase_auth_id == user_id).first()
+        if user is None:
+            email = payload.get("email")
+            if email:
+                user = db.query(User).filter(User.email.ilike(email)).first()
+                if user is not None and not user.supabase_auth_id:
+                    user.supabase_auth_id = user_id
+                    db.commit()
+    else:
+        user = db.query(User).filter(User.id == user_id).first()
 
     if user is None:
         raise credentials_exception
@@ -40,6 +49,11 @@ def get_current_user(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Inactive user account",
         )
+    # Attach verified JWT metadata for downstream MFA/step-up checks.
+    user._auth_claims = {
+        "auth_source": auth_source,
+        "aal": payload.get("aal"),
+    }
     return user
 
 def require_roles(allowed_roles: List[UserRole]):
@@ -53,7 +67,15 @@ def require_roles(allowed_roles: List[UserRole]):
     return role_checker
 
 def require_admin(current_user: User = Depends(get_current_user)) -> User:
-    return require_roles([UserRole.ADMIN])(current_user)
+    user = require_roles([UserRole.ADMIN])(current_user)
+    if settings.ENVIRONMENT in ("staging", "production") and settings.REQUIRE_ADMIN_MFA:
+        claims = getattr(user, "_auth_claims", None) or {}
+        if claims.get("auth_source") == "supabase" and claims.get("aal") != "aal2":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Administrator access requires MFA (aal2) verification.",
+            )
+    return user
 
 def require_manager_or_admin(current_user: User = Depends(get_current_user)) -> User:
     return require_roles([UserRole.ADMIN, UserRole.MANAGER])(current_user)

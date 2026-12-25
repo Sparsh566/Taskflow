@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     # Request & Auth Security Controls
     MAX_REQUEST_SIZE_BYTES: int = 10 * 1024 * 1024  # 10 MB
     AUTH_RATE_LIMIT_PER_MINUTE: int = 20
+    REQUIRE_ADMIN_MFA: bool = True
 
     model_config = SettingsConfigDict(case_sensitive=True, env_file=".env", extra="ignore")
 

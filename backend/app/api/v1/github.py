@@ -2,18 +2,17 @@ import hashlib
 import hmac
 import uuid
 from datetime import datetime, timezone
-from typing import List, Optional, Dict, Any
+from typing import List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import get_db
 from app.models.entities import (
     GitHubIntegration, GitHubTaskLink, GitHubCommit,
-    GitHubPullRequest, CommitAnalysis, Task, User
+    CommitAnalysis, Task, User
 )
 from app.schemas.api_schemas import (
-    GitHubIntegrationCreate, GitHubIntegrationRead,
-    GitHubCommitRead, GitHubPullRequestRead
+    GitHubIntegrationCreate, GitHubIntegrationRead
 )
 from app.api.deps import get_current_user, require_admin, ensure_task_access
 from app.services.verification_engine import VerificationEngine

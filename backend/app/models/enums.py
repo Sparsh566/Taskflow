@@ -47,3 +47,26 @@ class NotificationType(str, enum.Enum):
     TASK_APPROVED = "task_approved"
     TASK_REJECTED = "task_rejected"
     TASK_DISPUTED = "task_disputed"
+
+class OrgRole(str, enum.Enum):
+    PLATFORM_ADMIN = "platform_admin"
+    ORG_OWNER = "org_owner"
+    ORG_ADMIN = "org_admin"
+    WORKSPACE_ADMIN = "workspace_admin"
+    MANAGER_REVIEWER = "manager_reviewer"
+    CONTRIBUTOR = "contributor"
+    CLIENT_OBSERVER = "client_observer"
+
+class VerificationDimensionState(str, enum.Enum):
+    VERIFIED = "verified"
+    FAILED = "failed"
+    PENDING = "pending"
+    UNKNOWN = "unknown"
+    NOT_APPLICABLE = "not_applicable"
+    REQUIRES_HUMAN_REVIEW = "requires_human_review"
+
+class DisputeStatus(str, enum.Enum):
+    OPEN = "open"
+    UNDER_REVIEW = "under_review"
+    RESOLVED = "resolved"
+    DISMISSED = "dismissed"

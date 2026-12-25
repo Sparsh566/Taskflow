@@ -1,43 +1,130 @@
 import os
-from typing import List, Optional
-from pydantic_settings import BaseSettings, SettingsConfigDict
+import secrets
+from typing import Annotated, List, Optional, Literal
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+EnvironmentType = Literal["development", "demo", "staging", "production"]
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "TaskFlow"
     API_V1_STR: str = "/api/v1"
-    SECRET_KEY: str = os.getenv("SECRET_KEY", "taskflow-super-secret-key-change-in-production-2026-secure")
+    ENVIRONMENT: EnvironmentType = "development"
+
+    # Never ship a hardcoded production secret. In dev/demo, generate an ephemeral key if unset.
+    SECRET_KEY: Optional[str] = None
     ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60  # 1 hour default
 
-    # SQLite by default for simple dev zero-dependency, switchable to PostgreSQL in cloud
-    DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./taskflow.db")
+    # SQLite by default for local dev/tests; PostgreSQL (Supabase) required in staging/production
+    DATABASE_URL: str = "sqlite:///./taskflow.db"
 
-    # CORS origins
-    BACKEND_CORS_ORIGINS: List[str] = [
+    # Explicit CORS allowlist (JSON array or comma-separated string in env)
+    BACKEND_CORS_ORIGINS: Annotated[List[str], NoDecode] = [
         "http://localhost:5173",
         "http://localhost:3000",
         "http://127.0.0.1:5173",
         "http://127.0.0.1:3000",
     ]
 
-    # GitHub integration
+    # Demo & Seed Controls (strictly disabled in staging/production)
+    ENABLE_DEMO_PERSONA_SWITCH: bool = False
+    ENABLE_SEED_DATA: bool = False
+
+    # GitHub Integration (Phase 3.3)
     GITHUB_API_BASE_URL: str = "https://api.github.com"
+    GITHUB_APP_ID: Optional[str] = None
+    GITHUB_APP_PRIVATE_KEY: Optional[str] = None
+    GITHUB_WEBHOOK_SECRET: Optional[str] = None
     GITHUB_DEFAULT_TOKEN: Optional[str] = None
 
-    # Supabase Integration (PostgreSQL & Storage)
-    SUPABASE_URL: Optional[str] = os.getenv("SUPABASE_URL", None)
-    SUPABASE_KEY: Optional[str] = os.getenv("SUPABASE_KEY", None)
-    SUPABASE_STORAGE_BUCKET: str = os.getenv("SUPABASE_STORAGE_BUCKET", "taskflow-evidence")
+    # Supabase Integration (PostgreSQL, Auth & Private Storage)
+    SUPABASE_URL: Optional[str] = None
+    SUPABASE_SERVICE_ROLE_KEY: Optional[str] = None
+    SUPABASE_KEY: Optional[str] = None  # Deprecated alias; backend only
+    SUPABASE_JWT_SECRET: Optional[str] = None  # Optional legacy HS256 fallback
+    SUPABASE_JWKS_URL: Optional[str] = None  # Auto-derived from SUPABASE_URL if unset
+    SUPABASE_STORAGE_BUCKET: str = "taskflow-evidence"
 
-    # Secure Obfuscated Admin Configuration (Completely isolated from public portal)
-    INITIAL_ADMIN_EMAIL: str = os.getenv("INITIAL_ADMIN_EMAIL", "106.jedi.master@gmail.com")
-    INITIAL_ADMIN_PASSWORD: str = os.getenv("INITIAL_ADMIN_PASSWORD", "MasterJedi#2026!Secure")
-    ADMIN_SECRET_ROUTE: str = os.getenv("ADMIN_SECRET_ROUTE", "nexus-90210-k7v")
-    ADMIN_ACCESS_KEY: str = os.getenv("ADMIN_ACCESS_KEY", "TF_JEDI_MASTER_KEY_7721")
+    # Admin bootstrap (env-only; never hardcoded defaults)
+    INITIAL_ADMIN_EMAIL: Optional[str] = None
+    INITIAL_ADMIN_PASSWORD: Optional[str] = None
 
-    # Google Authentication
-    GOOGLE_CLIENT_ID: Optional[str] = os.getenv("GOOGLE_CLIENT_ID", None)
+    # Google OAuth (configured via Supabase Auth in production)
+    GOOGLE_CLIENT_ID: Optional[str] = None
+
+    # Request & Auth Security Controls
+    MAX_REQUEST_SIZE_BYTES: int = 10 * 1024 * 1024  # 10 MB
+    AUTH_RATE_LIMIT_PER_MINUTE: int = 20
 
     model_config = SettingsConfigDict(case_sensitive=True, env_file=".env", extra="ignore")
+
+    @field_validator("BACKEND_CORS_ORIGINS", mode="before")
+    @classmethod
+    def parse_cors_origins(cls, value):
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return []
+            if stripped.startswith("["):
+                import json
+                return json.loads(stripped)
+            return [item.strip() for item in stripped.split(",") if item.strip()]
+        return value
+
+    def model_post_init(self, __context) -> None:
+        if self.ENVIRONMENT in ("production", "staging"):
+            if not self.SECRET_KEY or len(self.SECRET_KEY) < 32:
+                raise ValueError(
+                    "SECRET_KEY must be explicitly set to a strong value (>= 32 chars) "
+                    f"when ENVIRONMENT={self.ENVIRONMENT}."
+                )
+            if self.ENABLE_DEMO_PERSONA_SWITCH:
+                raise ValueError(
+                    f"ENABLE_DEMO_PERSONA_SWITCH must be False when ENVIRONMENT={self.ENVIRONMENT}."
+                )
+            if any(origin == "*" for origin in self.BACKEND_CORS_ORIGINS):
+                raise ValueError(
+                    f"Wildcard CORS origin '*' is forbidden when ENVIRONMENT={self.ENVIRONMENT}."
+                )
+        else:
+            if not self.SECRET_KEY:
+                # Ephemeral secret for local dev/demo/tests so no static secret exists in repo
+                self.SECRET_KEY = secrets.token_hex(32)
+
+    @property
+    def is_production(self) -> bool:
+        return self.ENVIRONMENT == "production"
+
+    @property
+    def is_demo(self) -> bool:
+        return self.ENVIRONMENT == "demo"
+
+    @property
+    def demo_persona_enabled(self) -> bool:
+        return self.ENVIRONMENT == "demo" and self.ENABLE_DEMO_PERSONA_SWITCH
+
+    @property
+    def should_seed_data(self) -> bool:
+        return self.ENVIRONMENT in ("development", "demo") and self.ENABLE_SEED_DATA
+
+    @property
+    def supabase_backend_key(self) -> Optional[str]:
+        return self.SUPABASE_SERVICE_ROLE_KEY or self.SUPABASE_KEY
+
+    @property
+    def supabase_jwks_url(self) -> Optional[str]:
+        if self.SUPABASE_JWKS_URL:
+            return self.SUPABASE_JWKS_URL.strip()
+        if self.SUPABASE_URL:
+            return f"{self.SUPABASE_URL.rstrip('/')}/auth/v1/.well-known/jwks.json"
+        return None
+
+    @property
+    def supabase_jwt_issuer(self) -> Optional[str]:
+        if self.SUPABASE_URL:
+            return f"{self.SUPABASE_URL.rstrip('/')}/auth/v1"
+        return None
+
 
 settings = Settings()

@@ -5,7 +5,9 @@ from sqlalchemy.orm import Session
 from sqlalchemy import or_, and_, desc
 
 from app.core.database import get_db
+from app.core.security import decode_access_token
 from app.models.entities import ChatMessage, User
+from app.models.enums import UserRole
 from app.schemas.chat import ChatMessageCreate, ChatMessageRead, ChatConversationSummary
 from app.schemas.api_schemas import UserRead
 from app.api.deps import get_current_user
@@ -61,11 +63,14 @@ def get_conversations(
     """
     Get all active team members and latest conversation stats with current user.
     """
-    # Get all active users except current user
-    team_members = db.query(User).filter(
+    # Get active users except current user; hide platform admin accounts from non-admins
+    user_query = db.query(User).filter(
         User.id != current_user.id,
         User.is_active == True
-    ).all()
+    )
+    if current_user.role != UserRole.ADMIN:
+        user_query = user_query.filter(User.role != UserRole.ADMIN)
+    team_members = user_query.all()
 
     conversations = []
     for member in team_members:
@@ -150,11 +155,18 @@ async def send_message(
             detail="Recipient user not found"
         )
 
+    msg_text = (msg_in.message or msg_in.content or "").strip()
+    if not msg_text:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Message text cannot be empty"
+        )
+
     new_msg = ChatMessage(
         sender_id=current_user.id,
         receiver_id=msg_in.receiver_id,
         channel=msg_in.channel or "direct",
-        message=msg_in.message.strip(),
+        message=msg_text,
         attachment_url=msg_in.attachment_url,
         is_read=False
     )
@@ -202,11 +214,25 @@ def mark_message_as_read(
 
 @router.websocket("/ws/{user_id}")
 async def websocket_chat_endpoint(websocket: WebSocket, user_id: str):
+    """
+    Authenticated WebSocket endpoint. Requires a valid JWT via query param `?token=...`
+    or Authorization header, and enforces that the caller matches `user_id`.
+    """
+    token = websocket.query_params.get("token")
+    if not token:
+        auth_header = websocket.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            token = auth_header[7:].strip()
+
+    payload = decode_access_token(token) if token else None
+    if not payload or str(payload.get("sub")) != str(user_id):
+        await websocket.close(code=1008)
+        return
+
     await manager.connect(user_id, websocket)
     try:
         while True:
-            # Keep socket alive and receive any pings/typing indicators
-            data = await websocket.receive_text()
+            await websocket.receive_text()
     except WebSocketDisconnect:
         manager.disconnect(user_id, websocket)
     except Exception:

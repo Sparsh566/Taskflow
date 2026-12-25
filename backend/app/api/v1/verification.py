@@ -11,7 +11,7 @@ from app.schemas.api_schemas import (
     SubmitEvidenceRequest, TaskEvidenceRead,
     VerificationReviewCreate, VerificationReviewRead, TaskDisputeRequest
 )
-from app.api.deps import get_current_user, require_manager_or_admin
+from app.api.deps import get_current_user, require_manager_or_admin, ensure_task_access, is_task_assignee
 from app.services.verification_engine import VerificationEngine
 from app.services.notification_service import NotificationService
 
@@ -27,16 +27,23 @@ def submit_evidence(
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    ensure_task_access(task, current_user, db)
 
-    # Update criteria if provided
+    # Preserve original acceptance criteria text; contributors may only update completion claims.
     if evidence_in.criteria_updates is not None:
-        task.acceptance_criteria = [c.model_dump() for c in evidence_in.criteria_updates]
+        existing_criteria = task.acceptance_criteria or []
+        claim_map = {c.id: bool(c.completed) for c in evidence_in.criteria_updates}
+        task.acceptance_criteria = [
+            {**item, "completed": claim_map.get(item.get("id"), item.get("completed", False))}
+            if isinstance(item, dict) else item
+            for item in existing_criteria
+        ]
 
     evidence = TaskEvidence(
         task_id=task.id,
         submitter_id=current_user.id,
         submission_notes=evidence_in.submission_notes,
-        verification_status=VerificationStatus.PASSED_PRECHECK
+        verification_status=VerificationStatus.UNVERIFIED
     )
     db.add(evidence)
     db.flush()
@@ -71,6 +78,7 @@ def get_verification_summary(
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    ensure_task_access(task, current_user, db, allow_workspace_members=True)
 
     summary = VerificationEngine.evaluate_task_verification(db, task)
     return summary
@@ -85,6 +93,13 @@ def review_task_submission(
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+
+    # Prohibit self-approval of tasks assigned to the reviewer.
+    if is_task_assignee(task, current_user) and current_user.role != UserRole.ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Reviewers cannot approve or reject a task assigned to themselves.",
+        )
 
     summary = VerificationEngine.evaluate_task_verification(db, task)
 
@@ -140,6 +155,7 @@ def dispute_task_score(
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    ensure_task_access(task, current_user, db)
 
     latest_review = db.query(VerificationReview).filter(
         VerificationReview.task_id == task_id

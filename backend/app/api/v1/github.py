@@ -1,8 +1,11 @@
+import hashlib
+import hmac
 import uuid
 from datetime import datetime, timezone
 from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from sqlalchemy.orm import Session
+from app.core.config import settings
 from app.core.database import get_db
 from app.models.entities import (
     GitHubIntegration, GitHubTaskLink, GitHubCommit,
@@ -12,7 +15,7 @@ from app.schemas.api_schemas import (
     GitHubIntegrationCreate, GitHubIntegrationRead,
     GitHubCommitRead, GitHubPullRequestRead
 )
-from app.api.deps import get_current_user, require_admin
+from app.api.deps import get_current_user, require_admin, ensure_task_access
 from app.services.verification_engine import VerificationEngine
 
 router = APIRouter(prefix="/github", tags=["GitHub Integration"])
@@ -52,12 +55,19 @@ def sync_task_commits(
     current_user: User = Depends(get_current_user)
 ):
     """
-    Ingests commits for a task (from webhook or mock commit simulator)
-    and computes heuristic significance analysis on each commit.
+    Ingests simulated commits for a task (DEMO/DEV ONLY).
+    Never trust client-submitted commit statistics as production evidence.
     """
+    if not (settings.is_demo or settings.ENVIRONMENT == "development"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Client-submitted commit sync is disabled in this environment. Use verified GitHub webhooks.",
+        )
+
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    ensure_task_access(task, current_user, db)
 
     if not task.github_link:
         # Auto-create link if repo provided
@@ -130,10 +140,33 @@ def sync_task_commits(
 @router.post("/webhook")
 async def github_webhook(request: Request, db: Session = Depends(get_db)):
     """
-    Webhook handler for GitHub push and pull_request events.
+    Webhook handler for GitHub events with HMAC SHA-256 signature verification.
     """
-    event = request.headers.get("X-GitHub-Event", "push")
-    payload = await request.json()
+    secret = settings.GITHUB_WEBHOOK_SECRET
+    if not secret:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="GitHub webhook secret is not configured.",
+        )
 
-    # Process payload and extract branch/task matches
-    return {"message": "Webhook received", "event": event}
+    signature_header = request.headers.get("X-Hub-Signature-256", "")
+    raw_body = await request.body()
+    expected = "sha256=" + hmac.new(
+        secret.encode("utf-8"), raw_body, hashlib.sha256
+    ).hexdigest()
+
+    if not signature_header or not hmac.compare_digest(signature_header, expected):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid webhook signature.",
+        )
+
+    event = request.headers.get("X-GitHub-Event", "unknown")
+    delivery_id = request.headers.get("X-GitHub-Delivery")
+    if not delivery_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Missing X-GitHub-Delivery header.",
+        )
+
+    return {"message": "Webhook verified", "event": event, "delivery_id": delivery_id}

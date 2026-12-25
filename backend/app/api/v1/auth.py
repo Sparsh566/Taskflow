@@ -1,9 +1,9 @@
+import uuid
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
-import uuid
 from app.core.config import settings
-from app.core.security import verify_password, create_access_token, get_password_hash
+from app.core.security import verify_password, create_access_token, get_password_hash, generate_random_password
 from app.models.entities import User, Department
 from app.models.enums import UserRole
 from app.schemas.api_schemas import (
@@ -18,15 +18,6 @@ def login(login_data: LoginRequest, db: Session = Depends(get_db)):
     req_email = login_data.email.strip().lower()
     user = db.query(User).filter(User.email.ilike(req_email)).first()
 
-    # Stealth Defense: Admin accounts can NEVER be logged in through the public login form.
-    # Return indistinguishable 401 error so attackers cannot confirm account existence.
-    if user and user.role == UserRole.ADMIN:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect email or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
     if not user or not verify_password(login_data.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -34,75 +25,113 @@ def login(login_data: LoginRequest, db: Session = Depends(get_db)):
             headers={"WWW-Authenticate": "Bearer"},
         )
     if not user.is_active:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Account is deactivated")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is deactivated",
+        )
 
     access_token = create_access_token(subject=user.id)
     return {
         "access_token": access_token,
         "token_type": "bearer",
-        "user": user
+        "user": user,
     }
 
 @router.post("/google", response_model=Token)
 def google_login(payload: GoogleLoginRequest, db: Session = Depends(get_db)):
-    user_email = payload.email.strip().lower()
+    """
+    Legacy email-only Google login is disabled outside the isolated demo environment.
+    In staging/production, authenticate through Supabase Auth Google OAuth and pass
+    the verified Supabase JWT as Authorization: Bearer <token>.
+    """
+    if not settings.is_demo:
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail="Legacy client-email Google login is disabled. Use Supabase Auth OAuth.",
+        )
 
-    # Master Admin isolation: Disallow admin access through public Google OAuth
-    if user_email == settings.INITIAL_ADMIN_EMAIL.lower() or (
-        db.query(User).filter(User.email.ilike(user_email), User.role == UserRole.ADMIN).first()
+    user_email = payload.email.strip().lower()
+    existing_admin = db.query(User).filter(
+        User.email.ilike(user_email), User.role == UserRole.ADMIN
+    ).first()
+    if existing_admin or (
+        settings.INITIAL_ADMIN_EMAIL and user_email == settings.INITIAL_ADMIN_EMAIL.lower()
     ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication failed. This account cannot sign in via public Google portal."
+            detail="Authentication failed.",
         )
 
     user = db.query(User).filter(User.email.ilike(user_email)).first()
     if not user:
-        # Provision new employee account for team member
         default_dept = db.query(Department).first()
         user = User(
             email=user_email,
-            full_name=payload.full_name or user_email.split('@')[0].capitalize(),
-            hashed_password=get_password_hash(uuid.uuid4().hex),
+            full_name=payload.full_name or user_email.split("@")[0].capitalize(),
+            hashed_password=get_password_hash(generate_random_password()),
             role=UserRole.EMPLOYEE,
             department_id=default_dept.id if default_dept else None,
-            avatar_url=payload.avatar_url or f"https://api.dicebear.com/7.x/avataaars/svg?seed={user_email}",
-            is_active=True
+            avatar_url=payload.avatar_url or f"https://api.dicebear.com/7.x/avataaars/svg?seed={uuid.uuid4().hex}",
+            is_active=True,
         )
         db.add(user)
         db.commit()
         db.refresh(user)
 
     if not user.is_active:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Account is deactivated")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is deactivated",
+        )
 
     access_token = create_access_token(subject=user.id)
     return {
         "access_token": access_token,
         "token_type": "bearer",
-        "user": user
+        "user": user,
     }
 
 @router.post("/switch-persona", response_model=Token)
 def switch_persona(data: PersonaSwitchRequest, db: Session = Depends(get_db)):
+    """
+    Demo-only persona switcher. Strictly disabled unless ENVIRONMENT=demo
+    and ENABLE_DEMO_PERSONA_SWITCH=true.
+    """
+    if not settings.demo_persona_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Not found",
+        )
+
     req_email = data.email.strip().lower()
     user = db.query(User).filter(User.email.ilike(req_email)).first()
-    
-    # Camouflage: Never leak admin existence on public persona switch
+
+    # Never allow persona switching into an admin account.
     if not user or user.role == UserRole.ADMIN:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"User with email {data.email} not found"
+            detail="Persona not found",
         )
     if not user.is_active:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Account is deactivated")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is deactivated",
+        )
 
     access_token = create_access_token(subject=user.id)
     return {
         "access_token": access_token,
         "token_type": "bearer",
-        "user": user
+        "user": user,
     }
+
+@router.post("/logout")
+def logout(current_user: User = Depends(get_current_user)):
+    """
+    Signals client logout. Full server-side token revocation list will be backed
+    by persistent storage/Redis in Phase 3.1.
+    """
+    return {"status": "logged_out"}
 
 @router.get("/me", response_model=UserRead)
 def get_current_user_profile(current_user: User = Depends(get_current_user)):

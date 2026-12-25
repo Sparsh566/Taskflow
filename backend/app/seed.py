@@ -176,9 +176,12 @@ def init_seed_data(db: Session):
 
     # 3. Users
     from app.core.config import settings
+    from app.core.security import generate_random_password
+    admin_email = settings.INITIAL_ADMIN_EMAIL or "admin@example.local"
+    admin_password = settings.INITIAL_ADMIN_PASSWORD or generate_random_password()
     user_admin = User(
-        email=settings.INITIAL_ADMIN_EMAIL,
-        hashed_password=get_password_hash(settings.INITIAL_ADMIN_PASSWORD),
+        email=admin_email,
+        hashed_password=get_password_hash(admin_password),
         full_name="System Administrator",
         role=UserRole.ADMIN,
         avatar_url="https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150"

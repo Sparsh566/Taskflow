@@ -6,8 +6,9 @@ from sqlalchemy import func
 
 from app.core.database import get_db
 from app.models.entities import Workspace, WorkspaceMember, User, Task
+from app.models.enums import UserRole
 from app.schemas.workspace import WorkspaceCreate, WorkspaceRead, WorkspaceMemberAdd, WorkspaceMemberRead
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, ensure_workspace_access
 
 router = APIRouter(prefix="/workspaces", tags=["Workspaces & Projects"])
 
@@ -51,7 +52,17 @@ def list_workspaces(
     current_user: User = Depends(get_current_user)
 ):
     ensure_default_workspace(db, current_user)
-    workspaces = db.query(Workspace).order_by(Workspace.created_at.asc()).all()
+    if current_user.role == UserRole.ADMIN:
+        workspaces = db.query(Workspace).order_by(Workspace.created_at.asc()).all()
+    else:
+        workspaces = (
+            db.query(Workspace)
+            .outerjoin(WorkspaceMember, WorkspaceMember.workspace_id == Workspace.id)
+            .filter((Workspace.owner_id == current_user.id) | (WorkspaceMember.user_id == current_user.id))
+            .distinct()
+            .order_by(Workspace.created_at.asc())
+            .all()
+        )
 
     result = []
     for ws in workspaces:
@@ -110,6 +121,7 @@ def get_workspace(
     ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace not found")
+    ensure_workspace_access(ws, current_user, db)
 
     m_count = db.query(WorkspaceMember).filter(WorkspaceMember.workspace_id == ws.id).count()
     t_count = db.query(Task).filter(Task.workspace_id == ws.id).count()
@@ -131,6 +143,7 @@ def add_workspace_member(
     ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace not found")
+    ensure_workspace_access(ws, current_user, db, require_owner_or_admin=True)
 
     user = db.query(User).filter(User.id == member_in.user_id).first()
     if not user:
@@ -162,6 +175,7 @@ def delete_workspace(
     ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace not found")
+    ensure_workspace_access(ws, current_user, db, require_owner_or_admin=True)
 
     # Don't delete if it's the only one
     count = db.query(Workspace).count()

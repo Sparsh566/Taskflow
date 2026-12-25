@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import text
 from app.core.database import get_db, engine
 from app.core.config import settings
-from app.core.security import get_password_hash, verify_password, create_access_token
+from app.core.security import get_password_hash, verify_password, create_access_token, generate_random_password
 from app.api.deps import require_admin
 from app.models.entities import (
     User, Department, Task, TaskAssignee, Workspace, ActivityLog,
@@ -24,35 +24,21 @@ vault_router = APIRouter(prefix="/vault-gateway-k7v", tags=["Master Security Vau
 @vault_router.post("/auth", response_model=Token)
 def master_vault_authenticate(payload: MasterVaultLoginRequest, db: Session = Depends(get_db)):
     admin_id = payload.admin_id.strip().lower()
-    if admin_id != settings.INITIAL_ADMIN_EMAIL.lower():
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Security gateway endpoint not recognized."
-        )
+    user = db.query(User).filter(User.email.ilike(admin_id), User.role == UserRole.ADMIN).first()
 
-    user = db.query(User).filter(User.email.ilike(admin_id)).first()
-    if not user or user.role != UserRole.ADMIN:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Security gateway endpoint not recognized."
-        )
-
-    is_valid_pwd = verify_password(payload.master_key, user.hashed_password)
-    is_valid_secret = (payload.master_key == settings.INITIAL_ADMIN_PASSWORD) or (
-        payload.access_passcode and payload.access_passcode == settings.ADMIN_ACCESS_KEY
-    )
-
-    if not (is_valid_pwd or is_valid_secret):
+    # Authenticate strictly against the hashed password in the database.
+    # Static plaintext fallback keys are prohibited.
+    if not user or not user.is_active or not verify_password(payload.master_key, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Vault clearance denied. Access key invalid."
+            detail="Invalid credentials.",
         )
 
     access_token = create_access_token(subject=user.id)
     return {
         "access_token": access_token,
         "token_type": "bearer",
-        "user": user
+        "user": user,
     }
 
 router = APIRouter(prefix="/admin", tags=["Admin Portal"], dependencies=[Depends(require_admin)])
@@ -85,7 +71,9 @@ def create_user_admin(user_in: UserCreate, db: Session = Depends(get_db)):
     if existing:
         raise HTTPException(status_code=400, detail="User with this email already exists")
 
-    pwd = user_in.password if user_in.password else "taskflow2026"
+    if user_in.password and len(user_in.password) < 12:
+        raise HTTPException(status_code=400, detail="Password must be at least 12 characters")
+    pwd = user_in.password if user_in.password else generate_random_password()
     new_user = User(
         email=user_in.email,
         full_name=user_in.full_name,
@@ -194,8 +182,8 @@ def reset_user_password_admin(
     if not target:
         raise HTTPException(status_code=404, detail="User not found")
 
-    if len(payload.new_password) < 6:
-        raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
+    if len(payload.new_password) < 12:
+        raise HTTPException(status_code=400, detail="Password must be at least 12 characters")
 
     target.hashed_password = get_password_hash(payload.new_password)
     target.updated_at = datetime.now(timezone.utc)
@@ -271,7 +259,13 @@ def get_database_health(db: Session = Depends(get_db)):
 def reset_sandbox(db: Session = Depends(get_db), admin_user: User = Depends(require_admin)):
     """
     Resets sandbox task data to default clean state for live demos.
+    Strictly restricted to ENVIRONMENT=demo.
     """
+    if not settings.is_demo:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Not found",
+        )
     # Delete ephemeral records
     db.query(ActivityLog).delete()
     db.query(Notification).delete()

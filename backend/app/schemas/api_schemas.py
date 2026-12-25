@@ -60,7 +60,7 @@ class UserBase(BaseModel):
     is_active: bool = True
 
 class UserCreate(UserBase):
-    password: Optional[str] = "emp123"
+    password: Optional[str] = None
     workspace_id: Optional[str] = None
 
 class UserUpdate(BaseModel):

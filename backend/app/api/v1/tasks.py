@@ -12,7 +12,7 @@ from app.schemas.api_schemas import (
     TaskCreate, TaskRead, TaskUpdate, TaskStatusUpdate,
     TaskBlockerCreate, TaskBlockerRead
 )
-from app.api.deps import get_current_user, require_manager_or_admin
+from app.api.deps import get_current_user, require_manager_or_admin, ensure_task_access, is_task_assignee
 from app.services.notification_service import NotificationService
 
 router = APIRouter(prefix="/tasks", tags=["Tasks"])
@@ -120,6 +120,7 @@ def get_task(
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    ensure_task_access(task, current_user, db, allow_workspace_members=True)
     return format_task_response(task)
 
 @router.put("/{task_id}", response_model=TaskRead)
@@ -161,6 +162,21 @@ def update_task_status(
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    ensure_task_access(task, current_user, db)
+
+    # Server-enforced authorization: contributors cannot directly approve/complete/reject tasks.
+    if current_user.role == UserRole.EMPLOYEE:
+        allowed_employee_statuses = {TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED, TaskStatus.UNDER_REVIEW}
+        if status_update.status not in allowed_employee_statuses:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Contributors cannot approve, reject, or complete tasks directly.",
+            )
+    elif status_update.status == TaskStatus.COMPLETED and is_task_assignee(task, current_user) and current_user.role != UserRole.ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You cannot mark a task assigned to yourself as completed.",
+        )
 
     now = datetime.now(timezone.utc)
     task.status = status_update.status
@@ -186,6 +202,7 @@ def report_blocker(
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    ensure_task_access(task, current_user, db)
 
     blocker = TaskBlocker(
         task_id=task.id,
@@ -219,6 +236,8 @@ def resolve_blocker(
     blocker.resolver_id = current_user.id
 
     task = db.query(Task).filter(Task.id == task_id).first()
+    if task:
+        ensure_task_access(task, current_user, db)
     # Check if there are other unresolved blockers
     other_blockers = db.query(TaskBlocker).filter(
         TaskBlocker.task_id == task_id,

@@ -17,7 +17,9 @@ import DemoSandboxBanner from './components/DemoSandboxBanner';
 import LoginPage from './components/LoginPage';
 import AdminPortal from './components/AdminPortal';
 import MasterVaultGate from './components/MasterVaultGate';
+import QuickChatWidget from './components/QuickChatWidget';
 import { api, setAuthToken } from './services/api';
+import { supabase, isDemoMode } from './services/supabase';
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState(null);
@@ -69,14 +71,22 @@ export default function App() {
   }, []);
 
   const checkExistingSession = async () => {
-    const token = localStorage.getItem('taskflow_token');
-    if (!token) {
-      setLoading(false);
-      return;
-    }
-
     try {
       setLoading(true);
+      if (supabase) {
+        const { data } = await supabase.auth.getSession();
+        const sbToken = data?.session?.access_token;
+        if (sbToken) {
+          setAuthToken(sbToken);
+        }
+      }
+
+      const token = localStorage.getItem('taskflow_token');
+      if (!token) {
+        setLoading(false);
+        return;
+      }
+
       const user = await api.getMe();
       setCurrentUser(user);
       const defaultWs = await loadWorkspaces();
@@ -87,7 +97,7 @@ export default function App() {
       }
     } catch (err) {
       console.warn('Session expired or invalid, redirecting to login:', err);
-      handleLogout();
+      await handleLogout();
     } finally {
       setLoading(false);
     }
@@ -150,11 +160,17 @@ export default function App() {
       setAuthToken(authData.access_token);
       setCurrentUser(authData.user);
       
+      // Prevent manager or employee accounts from getting trapped on the admin tab
+      if (authData.user.role !== 'admin' && activeTab === 'admin') {
+        setActiveTab('dashboard');
+      }
+
       const defaultWs = await loadWorkspaces();
       await loadAppTelemetry(defaultWs?.id);
       loadUnreadChatCount();
     } catch (err) {
       console.error('Login error:', err);
+      alert('Could not authenticate: ' + (err.message || 'Please check that the backend is running.'));
     } finally {
       setLoading(false);
     }
@@ -178,7 +194,14 @@ export default function App() {
     setActiveTab('admin');
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    if (supabase) {
+      try {
+        await supabase.auth.signOut();
+      } catch {
+        // ignore signOut errors during cleanup
+      }
+    }
     setAuthToken('');
     setCurrentUser(null);
     setTasks([]);
@@ -302,11 +325,13 @@ export default function App() {
           onOpenAddUser={() => setShowAddUserModal(true)}
         />
 
-        {/* Live Demo Sandbox & 1-Click Persona Switcher */}
-        <DemoSandboxBanner
-          currentUser={currentUser}
-          onSwitchUser={(email) => loginAs(email)}
-        />
+        {/* Live Demo Sandbox & 1-Click Persona Switcher (isolated demo mode only) */}
+        {isDemoMode() && (
+          <DemoSandboxBanner
+            currentUser={currentUser}
+            onSwitchUser={(email) => loginAs(email)}
+          />
+        )}
 
         {/* Dynamic View Container */}
         <main className="flex-1 px-6 py-4">
@@ -503,6 +528,14 @@ export default function App() {
           onReported={loadAppTelemetry}
         />
       )}
+
+      {/* Floating Direct Web Messaging Drawer */}
+      <QuickChatWidget
+        currentUser={currentUser}
+        unreadCount={unreadChatCount}
+        onRefreshUnread={loadUnreadChatCount}
+        onOpenFullChat={() => setActiveTab('messages')}
+      />
 
     </div>
   );

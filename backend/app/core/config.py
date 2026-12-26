@@ -59,6 +59,10 @@ class Settings(BaseSettings):
     AUTH_RATE_LIMIT_PER_MINUTE: int = 20
     REQUIRE_ADMIN_MFA: bool = True
 
+    # Optional AI Verification Provider (Phase 3.4)
+    AI_PROVIDER: Optional[str] = None  # e.g. "gemini" | "openai" | "anthropic"
+    AI_API_KEY: Optional[str] = None
+
     model_config = SettingsConfigDict(case_sensitive=True, env_file=".env", extra="ignore")
 
     @field_validator("BACKEND_CORS_ORIGINS", mode="before")

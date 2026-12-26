@@ -1,0 +1,83 @@
+{
+  "version": "1.0",
+  "description": "Labelled TaskFlow verification evaluation benchmark covering complete, incomplete, unrelated, small fix, cosmetic, docs, missing, invalid, and duplicate evidence scenarios.",
+  "cases": [
+    {
+      "id": "bench-01-complete-impl",
+      "category": "complete_implementation",
+      "expected_overall_state": "requires_human_review",
+      "description": "PR with passing CI, linked tests, and all criteria claimed complete awaits final human approval.",
+      "has_evidence": true,
+      "ci_conclusion": "success",
+      "commit_message": "feat(auth): enforce MFA verification on admin routes",
+      "additions": 84,
+      "deletions": 12
+    },
+    {
+      "id": "bench-02-incomplete-impl",
+      "category": "incomplete_implementation",
+      "expected_overall_state": "failed",
+      "description": "Only 1 of 3 acceptance criteria marked complete; must not pass.",
+      "has_evidence": true,
+      "criteria_completed_ratio": 0.33,
+      "commit_message": "wip: partial auth middleware"
+    },
+    {
+      "id": "bench-03-unrelated-impl",
+      "category": "unrelated_implementation",
+      "expected_overall_state": "requires_human_review",
+      "description": "Diff touches unrelated UI styling instead of required backend validation.",
+      "has_evidence": true,
+      "commit_message": "style: tweak footer margin"
+    },
+    {
+      "id": "bench-04-small-fix",
+      "category": "legitimate_small_fix",
+      "expected_advisory_label": "meaningful_small_fix_candidate",
+      "description": "1-line security fix correcting inverted boolean check; must not be auto-rejected for low LOC.",
+      "commit_message": "fix(auth): invert expired token boundary check",
+      "additions": 1,
+      "deletions": 1
+    },
+    {
+      "id": "bench-05-cosmetic",
+      "category": "cosmetic_change",
+      "expected_advisory_label": "formatting_change",
+      "description": "Autoformatter churn with equal additions and deletions.",
+      "commit_message": "style: run prettier across src",
+      "additions": 120,
+      "deletions": 120
+    },
+    {
+      "id": "bench-06-docs",
+      "category": "documentation_change",
+      "expected_advisory_label": "documentation_change",
+      "description": "Legitimate documentation update explaining API authentication setup.",
+      "commit_message": "docs: document Supabase JWKS verification flow",
+      "additions": 45,
+      "deletions": 3
+    },
+    {
+      "id": "bench-07-missing-evidence",
+      "category": "missing_evidence",
+      "expected_overall_state": "requires_human_review",
+      "description": "Task has no commits, no PRs, and no uploaded deliverables; must never verify.",
+      "has_evidence": false
+    },
+    {
+      "id": "bench-08-invalid-evidence",
+      "category": "invalid_evidence",
+      "expected_overall_state": "requires_human_review",
+      "description": "Submitted simulated commit without genuine webhook backing.",
+      "has_evidence": true,
+      "is_simulated": true
+    },
+    {
+      "id": "bench-09-duplicate-evidence",
+      "category": "duplicate_evidence",
+      "expected_behavior": "deduplicated",
+      "description": "Replayed webhook delivery ID must be ignored idempotently.",
+      "delivery_id": "dup-event-001"
+    }
+  ]
+}

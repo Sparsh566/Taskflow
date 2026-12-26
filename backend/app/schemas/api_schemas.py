@@ -131,6 +131,20 @@ class TaskUpdate(BaseModel):
 class TaskStatusUpdate(BaseModel):
     status: TaskStatus
     notes: Optional[str] = None
+    expected_row_version: Optional[int] = None
+
+class TaskDependencyCreate(BaseModel):
+    blocking_task_id: str
+    dependency_type: str = "blocks"
+
+class TaskDependencyRead(BaseModel):
+    id: str
+    blocking_task_id: str
+    dependent_task_id: str
+    dependency_type: str
+    created_at: datetime
+    class Config:
+        from_attributes = True
 
 class TaskBlockerCreate(BaseModel):
     reason: str
@@ -309,6 +323,8 @@ class TaskRead(TaskBase):
     github_link: Optional[GitHubTaskLinkRead] = None
     evidence_submissions: List[TaskEvidenceRead] = Field(default_factory=list)
     reviews: List[VerificationReviewRead] = Field(default_factory=list)
+    criteria_version: int = 1
+    row_version: int = 1
     is_overdue: bool = False
 
     class Config:

@@ -1,12 +1,19 @@
 import React, { useState } from 'react';
-import { 
-  ShieldCheck, Lock, Mail, ArrowRight, Sparkles, CheckCircle2, 
-  GitBranch, FileText, UserCheck, ShieldAlert, RefreshCw, KeyRound, Eye, EyeOff,
-  Building2, Users, Check
+import {
+  ShieldCheck,
+  Lock,
+  Mail,
+  ArrowRight,
+  RefreshCw,
+  KeyRound,
+  Eye,
+  EyeOff,
+  AlertCircle,
+  CheckCircle2,
 } from 'lucide-react';
 import { api, setAuthToken } from '../services/api';
+import { supabase, isSupabaseAuthEnabled, isDemoMode } from '../services/supabase';
 
-// Google Official SVG Icon
 function GoogleIcon() {
   return (
     <svg className="w-4 h-4" viewBox="0 0 24 24">
@@ -31,33 +38,64 @@ function GoogleIcon() {
 }
 
 export default function LoginPage({ onLoginSuccess }) {
-  const [activeMode, setActiveMode] = useState('credentials'); // 'credentials' | 'sandbox'
+  const supabaseEnabled = isSupabaseAuthEnabled();
+  const demoEnabled = isDemoMode();
+
+  const [mode, setMode] = useState('credentials'); // 'credentials' | 'recovery' | 'mfa' | 'sandbox'
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [mfaFactorId, setMfaFactorId] = useState(null);
+  const [mfaCode, setMfaCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [sandboxLoadingRole, setSandboxLoadingRole] = useState(null);
   const [error, setError] = useState(null);
+  const [info, setInfo] = useState(null);
 
-  // Google Sign-In state
-  const [showGoogleModal, setShowGoogleModal] = useState(false);
-  const [googleEmailInput, setGoogleEmailInput] = useState('');
-  const [googleFullNameInput, setGoogleFullNameInput] = useState('');
-  const [googleLoading, setGoogleLoading] = useState(false);
+  const completeBackendSession = async (accessToken) => {
+    setAuthToken(accessToken);
+    const user = await api.getMe();
+    onLoginSuccess(user, accessToken);
+  };
 
   const handleDirectLogin = async (e) => {
     e.preventDefault();
-    if (!email || !password) {
+    if (!email.trim() || !password) {
       setError('Please provide both email and password.');
       return;
     }
+
     setError(null);
+    setInfo(null);
     setLoading(true);
 
     try {
-      const data = await api.login(email.trim(), password);
-      setAuthToken(data.access_token);
-      onLoginSuccess(data.user, data.access_token);
+      if (supabaseEnabled) {
+        const { data, error: authErr } = await supabase.auth.signInWithPassword({
+          email: email.trim(),
+          password,
+        });
+        if (authErr) throw authErr;
+
+        // Check if user has a verified TOTP factor requiring MFA step-up (aal2)
+        const { data: aalData } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+        if (aalData?.nextLevel === 'aal2' && aalData?.currentLevel !== 'aal2') {
+          const { data: factors } = await supabase.auth.mfa.listFactors();
+          const totpFactor = factors?.totp?.find((f) => f.status === 'verified');
+          if (totpFactor) {
+            setMfaFactorId(totpFactor.id);
+            setMode('mfa');
+            setLoading(false);
+            return;
+          }
+        }
+
+        await completeBackendSession(data.session.access_token);
+      } else {
+        const data = await api.login(email.trim(), password);
+        setAuthToken(data.access_token);
+        onLoginSuccess(data.user, data.access_token);
+      }
     } catch (err) {
       setError(err.message || 'Incorrect email or password.');
     } finally {
@@ -65,489 +103,349 @@ export default function LoginPage({ onLoginSuccess }) {
     }
   };
 
+  const handleMfaVerify = async (e) => {
+    e.preventDefault();
+    if (!mfaFactorId || !mfaCode.trim()) {
+      setError('Enter the 6-digit code from your authenticator app.');
+      return;
+    }
+    setError(null);
+    setLoading(true);
+    try {
+      const { data: challenge, error: challengeErr } = await supabase.auth.mfa.challenge({
+        factorId: mfaFactorId,
+      });
+      if (challengeErr) throw challengeErr;
+
+      const { error: verifyErr } = await supabase.auth.mfa.verify({
+        factorId: mfaFactorId,
+        challengeId: challenge.id,
+        code: mfaCode.trim(),
+      });
+      if (verifyErr) throw verifyErr;
+
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (!sessionData?.session?.access_token) {
+        throw new Error('Could not establish verified MFA session.');
+      }
+      await completeBackendSession(sessionData.session.access_token);
+    } catch (err) {
+      setError(err.message || 'Invalid verification code.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGoogleOAuth = async () => {
+    setError(null);
+    setInfo(null);
+    if (!supabaseEnabled) {
+      setError('Google OAuth requires Supabase Auth configuration (VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY).');
+      return;
+    }
+    try {
+      setLoading(true);
+      const { error: oauthErr } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: window.location.origin },
+      });
+      if (oauthErr) throw oauthErr;
+    } catch (err) {
+      setError(err.message || 'Could not start Google Sign-In.');
+      setLoading(false);
+    }
+  };
+
+  const handlePasswordReset = async (e) => {
+    e.preventDefault();
+    if (!email.trim()) {
+      setError('Enter your email address to receive a recovery link.');
+      return;
+    }
+    setError(null);
+    setInfo(null);
+    if (!supabaseEnabled) {
+      setError('Password recovery requires Supabase Auth configuration.');
+      return;
+    }
+    try {
+      setLoading(true);
+      const { error: resetErr } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+        redirectTo: window.location.origin,
+      });
+      if (resetErr) throw resetErr;
+      setInfo('If an account exists for that email, a password recovery link has been sent.');
+    } catch (err) {
+      setError(err.message || 'Failed to send password recovery email.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleSandboxLaunch = async (personaEmail, roleKey) => {
+    if (!demoEnabled) return;
     setError(null);
     setSandboxLoadingRole(roleKey);
-
     try {
       const data = await api.switchPersona(personaEmail);
       setAuthToken(data.access_token);
       onLoginSuccess(data.user, data.access_token);
     } catch (err) {
-      try {
-        const pwd = roleKey === 'manager' ? 'manager123' : 'emp123';
-        const data = await api.login(personaEmail, pwd);
-        setAuthToken(data.access_token);
-        onLoginSuccess(data.user, data.access_token);
-      } catch (fallbackErr) {
-        setError(fallbackErr.message || 'Could not launch sandbox session.');
-      }
+      setError(err.message || 'Demo sandbox persona switching is disabled.');
     } finally {
       setSandboxLoadingRole(null);
     }
   };
 
-  const handleGoogleSignIn = async (gmailAddress, fullName = null) => {
-    const targetEmail = gmailAddress.trim().toLowerCase();
-    
-    // Security check: master admin can never login via standard Google button
-    if (targetEmail === '106.jedi.master@gmail.com') {
-      setError('Google Sign-In failed: Access denied for this identity on public portal.');
-      setShowGoogleModal(false);
-      return;
-    }
-
-    setGoogleLoading(true);
-    setError(null);
-
-    try {
-      const data = await api.loginWithGoogle({
-        email: targetEmail,
-        full_name: fullName || targetEmail.split('@')[0].replace('.', ' ').toUpperCase(),
-        avatar_url: `https://api.dicebear.com/7.x/avataaars/svg?seed=${targetEmail}`,
-      });
-
-      setAuthToken(data.access_token);
-      setShowGoogleModal(false);
-      onLoginSuccess(data.user, data.access_token);
-    } catch (err) {
-      setError(err.message || 'Failed to authenticate via Google.');
-    } finally {
-      setGoogleLoading(false);
-    }
-  };
-
   return (
-    <div className="min-h-screen w-full bg-[#0d0e12] text-slate-100 flex items-center justify-center p-4 sm:p-6 lg:p-8 font-['Inter'] relative overflow-hidden">
-      
-      {/* Background Glows */}
-      <div className="absolute -top-40 -left-40 w-96 h-96 bg-pink-600/20 rounded-full blur-[128px] pointer-events-none" />
-      <div className="absolute -bottom-40 -right-40 w-96 h-96 bg-indigo-600/20 rounded-full blur-[128px] pointer-events-none" />
-      <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[600px] h-[600px] bg-purple-900/10 rounded-full blur-[160px] pointer-events-none" />
-
-      {/* Main Container Card */}
-      <div className="relative w-full max-w-5xl rounded-3xl bg-[#14151a]/90 border border-slate-800/80 shadow-2xl backdrop-blur-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[620px]">
-        
-        {/* Left Hero / Brand Showcase (5 cols) */}
-        <div className="lg:col-span-5 bg-gradient-to-br from-[#181920] to-[#111216] p-8 lg:p-10 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-slate-800 relative">
-          
-          <div>
-            {/* Brand Logo */}
-            <div className="flex items-center gap-2.5 mb-8">
-              <span className="text-3xl font-black text-white tracking-tight font-['Outfit'] lowercase">
-                taskflow
-              </span>
-              <span className="w-2.5 h-2.5 rounded-full bg-pink-500 animate-pulse" />
-              <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-pink-500/20 text-pink-400 border border-pink-500/30">
-                Enterprise Core
-              </span>
-            </div>
-
-            <h2 className="text-2xl lg:text-3xl font-black text-white tracking-tight font-['Outfit'] leading-snug mb-3">
-              Autonomous Work Verification & Task Telemetry
-            </h2>
-            
-            <p className="text-xs text-slate-400 leading-relaxed mb-8">
-              Prevent sprint churn with deterministic heuristic scoring, automated AST diff inspection, multi-signal CI validation, and human-in-the-loop review.
-            </p>
-
-            {/* Feature Highlights */}
-            <div className="space-y-3.5">
-              <div className="flex items-start gap-3 p-3 rounded-2xl bg-white/[0.03] border border-white/[0.05]">
-                <div className="p-2 rounded-xl bg-pink-500/10 text-pink-400 shrink-0">
-                  <ShieldCheck className="w-4 h-4" />
-                </div>
-                <div>
-                  <h4 className="text-xs font-bold text-white">Multi-Signal Verification</h4>
-                  <p className="text-[11px] text-slate-400">CI telemetry, test coverage reports, PR merge confirmation, and diff heuristics.</p>
-                </div>
-              </div>
-
-              <div className="flex items-start gap-3 p-3 rounded-2xl bg-white/[0.03] border border-white/[0.05]">
-                <div className="p-2 rounded-xl bg-indigo-500/10 text-indigo-400 shrink-0">
-                  <GitBranch className="w-4 h-4" />
-                </div>
-                <div>
-                  <h4 className="text-xs font-bold text-white">AI-Assisted Deliverable Advisory</h4>
-                  <p className="text-[11px] text-slate-400">Smart comparison between task acceptance criteria and code commits.</p>
-                </div>
-              </div>
-
-              <div className="flex items-start gap-3 p-3 rounded-2xl bg-white/[0.03] border border-white/[0.05]">
-                <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-400 shrink-0">
-                  <Users className="w-4 h-4" />
-                </div>
-                <div>
-                  <h4 className="text-xs font-bold text-white">Team Workspaces & Directory</h4>
-                  <p className="text-[11px] text-slate-400">Custom projects, cross-department coordination, and direct peer messaging.</p>
-                </div>
-              </div>
-            </div>
+    <div className="min-h-screen w-full bg-[#f6f4ee] flex items-center justify-center p-4 sm:p-6 font-['Inter'] text-slate-900">
+      <div className="w-full max-w-md rounded-2xl bg-white border border-[#e8e4da] shadow-xl p-7 sm:p-8 space-y-6">
+        <div className="space-y-1.5">
+          <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-[#141518] text-white text-[11px] font-bold tracking-wide">
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+            <span>TaskFlow</span>
           </div>
-
-          {/* Bottom Security Guarantee */}
-          <div className="pt-6 mt-6 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-500">
-            <span className="flex items-center gap-1.5">
-              <Lock className="w-3 h-3 text-emerald-400" />
-              <span>TLS / 256-bit Encrypted Session</span>
-            </span>
-            <span>TaskFlow Engine v2.5</span>
-          </div>
-
+          <h1 className="text-2xl font-black tracking-tight text-slate-900 font-['Outfit']">
+            {mode === 'mfa'
+              ? 'Two-Factor Verification'
+              : mode === 'recovery'
+              ? 'Reset Your Password'
+              : 'Sign in to TaskFlow'}
+          </h1>
+          <p className="text-xs text-slate-500">
+            Evidence-driven work verification &amp; multi-tenant task intelligence.
+          </p>
         </div>
 
-        {/* Right Authentication Area (7 cols) */}
-        <div className="lg:col-span-7 p-8 lg:p-12 flex flex-col justify-center bg-[#14151a]">
-          
-          {/* Mode Switcher Tabs */}
-          <div className="flex items-center gap-2 p-1.5 rounded-2xl bg-[#1c1e24] border border-slate-800 mb-6 max-w-md mx-auto w-full">
+        {demoEnabled && mode !== 'mfa' && (
+          <div className="flex rounded-xl bg-slate-100 p-1 text-xs font-semibold">
             <button
-              onClick={() => {
-                setActiveMode('credentials');
-                setError(null);
-              }}
-              className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
-                activeMode === 'credentials'
-                  ? 'bg-pink-600 text-white shadow-lg shadow-pink-600/20'
-                  : 'text-slate-400 hover:text-white'
+              type="button"
+              onClick={() => setMode('credentials')}
+              className={`flex-1 py-1.5 rounded-lg transition-colors ${
+                mode !== 'sandbox' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'
               }`}
             >
-              <KeyRound className="w-3.5 h-3.5" />
-              <span>Direct Sign In</span>
+              Sign In
             </button>
-
             <button
-              onClick={() => {
-                setActiveMode('sandbox');
-                setError(null);
-              }}
-              className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
-                activeMode === 'sandbox'
-                  ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white shadow-lg shadow-indigo-600/20'
-                  : 'text-slate-400 hover:text-white'
+              type="button"
+              onClick={() => setMode('sandbox')}
+              className={`flex-1 py-1.5 rounded-lg transition-colors ${
+                mode === 'sandbox' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'
               }`}
             >
-              <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-              <span>1-Click Demo Sandbox</span>
+              Demo Sandbox
             </button>
           </div>
+        )}
 
-          {/* Error Alert Display */}
-          {error && (
-            <div className="mb-5 p-3 rounded-2xl bg-red-950/40 border border-red-500/40 text-red-300 text-xs flex items-center gap-2.5 animate-in fade-in duration-150 max-w-md mx-auto w-full">
-              <ShieldAlert className="w-4 h-4 shrink-0 text-red-400" />
-              <span>{error}</span>
-            </div>
-          )}
+        {error && (
+          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{error}</span>
+          </div>
+        )}
 
-          {/* Mode 1: Direct Credentials Form */}
-          {activeMode === 'credentials' && (
-            <div className="max-w-md mx-auto w-full space-y-5 animate-in fade-in duration-200">
-              
-              <div>
-                <h3 className="text-xl font-black text-white font-['Outfit']">
-                  Sign in to your account
-                </h3>
-                <p className="text-xs text-slate-400 mt-1">
-                  Access your team tasks, code verification telemetry, and project boards.
-                </p>
-              </div>
+        {info && (
+          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-start gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{info}</span>
+          </div>
+        )}
 
-              {/* Google OAuth / Gmail Sign In Button */}
-              <button
-                type="button"
-                onClick={() => setShowGoogleModal(true)}
-                className="w-full py-3 px-4 rounded-2xl bg-[#1e2027] hover:bg-[#262933] border border-slate-700/80 text-white font-semibold text-xs shadow-sm transition-all flex items-center justify-center gap-2.5 cursor-pointer hover:border-slate-500"
-              >
-                <GoogleIcon />
-                <span>Continue with Google / Gmail</span>
-              </button>
-
-              <div className="relative flex items-center justify-center my-3">
-                <div className="border-t border-slate-800 w-full" />
-                <span className="bg-[#14151a] px-3 text-[10px] font-bold uppercase tracking-wider text-slate-500 shrink-0">
-                  Or continue with email
-                </span>
-                <div className="border-t border-slate-800 w-full" />
-              </div>
-
-              <form onSubmit={handleDirectLogin} className="space-y-4">
-                
-                {/* Email Field */}
-                <div>
-                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
-                    Work Email
-                  </label>
-                  <div className="relative">
-                    <Mail className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="e.g. sarah.chen@taskflow.dev or alex.dev@taskflow.dev"
-                      className="w-full pl-10 pr-4 py-3 rounded-2xl bg-[#1c1e24] border border-slate-700/80 text-white text-xs placeholder:text-slate-500 focus:outline-none focus:border-pink-500 focus:ring-1 focus:ring-pink-500 transition-all"
-                    />
-                  </div>
-                </div>
-
-                {/* Password Field */}
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                      Password
-                    </label>
-                    <span className="text-[10px] text-slate-500">
-                      Demo pwd: <code className="text-pink-400">manager123</code> / <code className="text-pink-400">emp123</code>
-                    </span>
-                  </div>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="••••••••••••"
-                      className="w-full pl-10 pr-10 py-3 rounded-2xl bg-[#1c1e24] border border-slate-700/80 text-white text-xs placeholder:text-slate-500 focus:outline-none focus:border-pink-500 focus:ring-1 focus:ring-pink-500 transition-all"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Submit Action */}
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full py-3.5 px-4 rounded-2xl bg-pink-600 hover:bg-pink-500 text-white font-bold text-xs shadow-lg shadow-pink-600/30 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                >
-                  {loading ? (
-                    <>
-                      <RefreshCw className="w-4 h-4 animate-spin" />
-                      <span>Authenticating credentials...</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>Sign In with Email</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </>
-                  )}
-                </button>
-
-              </form>
-
-              {/* Fast-Track Suggestion */}
-              <div className="p-3 rounded-2xl bg-[#181920] border border-slate-800 text-[11px] text-slate-400 flex items-center justify-between">
-                <span>Evaluating the platform?</span>
-                <button
-                  onClick={() => setActiveMode('sandbox')}
-                  className="font-bold text-pink-400 hover:text-pink-300 underline"
-                >
-                  Launch 1-Click Sandbox
-                </button>
-              </div>
-
-            </div>
-          )}
-
-          {/* Mode 2: 1-Click Sandbox Fast-Track */}
-          {activeMode === 'sandbox' && (
-            <div className="max-w-md mx-auto w-full space-y-6 animate-in fade-in duration-200">
-              
-              <div>
-                <div className="flex items-center gap-2 mb-1">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
-                    Live Demo Sandbox Active
-                  </span>
-                </div>
-                <h3 className="text-xl font-black text-white font-['Outfit']">
-                  Fast-Track Recruiter & Evaluator Access
-                </h3>
-                <p className="text-xs text-slate-400 mt-1">
-                  Click a persona below to enter an interactive sandbox pre-loaded with commits, tasks, and telemetry.
-                </p>
-              </div>
-
-              {/* Persona Options */}
-              <div className="space-y-3.5">
-                
-                {/* Manager Sandbox Card */}
-                <button
-                  onClick={() => handleSandboxLaunch('sarah.chen@taskflow.dev', 'manager')}
-                  disabled={Boolean(sandboxLoadingRole)}
-                  className="w-full p-4 rounded-2xl bg-[#1c1e24] hover:bg-[#23252d] border border-slate-800 hover:border-pink-500/40 transition-all text-left group relative shadow-md"
-                >
-                  <div className="flex items-start justify-between">
-                    <div className="flex items-center gap-3">
-                      <img
-                        src="https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=100"
-                        alt="Sarah Chen"
-                        className="w-10 h-10 rounded-2xl object-cover ring-2 ring-pink-500/50 shrink-0"
-                      />
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-bold text-white group-hover:text-pink-400 transition-colors">
-                            Sarah Chen
-                          </span>
-                          <span className="text-[9px] uppercase font-bold px-2 py-0.5 rounded-full bg-pink-500/20 text-pink-300 border border-pink-500/30">
-                            Manager / Lead
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-400 mt-0.5">
-                          Inspect diff heuristics, override automated scores, and review sprint submissions.
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="shrink-0 ml-2">
-                      {sandboxLoadingRole === 'manager' ? (
-                        <RefreshCw className="w-4 h-4 animate-spin text-pink-400" />
-                      ) : (
-                        <ArrowRight className="w-4 h-4 text-slate-500 group-hover:text-pink-400 group-hover:translate-x-0.5 transition-all" />
-                      )}
-                    </div>
-                  </div>
-                </button>
-
-                {/* Employee Sandbox Card */}
-                <button
-                  onClick={() => handleSandboxLaunch('alex.dev@taskflow.dev', 'employee')}
-                  disabled={Boolean(sandboxLoadingRole)}
-                  className="w-full p-4 rounded-2xl bg-[#1c1e24] hover:bg-[#23252d] border border-slate-800 hover:border-indigo-500/40 transition-all text-left group relative shadow-md"
-                >
-                  <div className="flex items-start justify-between">
-                    <div className="flex items-center gap-3">
-                      <img
-                        src="https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=100"
-                        alt="Alex Rivera"
-                        className="w-10 h-10 rounded-2xl object-cover ring-2 ring-indigo-500/50 shrink-0"
-                      />
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-bold text-white group-hover:text-indigo-400 transition-colors">
-                            Alex Rivera
-                          </span>
-                          <span className="text-[9px] uppercase font-bold px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
-                            Senior Engineer
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-400 mt-0.5">
-                          Push commits, track acceptance criteria, resolve blockers, and dispute score verdicts.
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="shrink-0 ml-2">
-                      {sandboxLoadingRole === 'employee' ? (
-                        <RefreshCw className="w-4 h-4 animate-spin text-indigo-400" />
-                      ) : (
-                        <ArrowRight className="w-4 h-4 text-slate-500 group-hover:text-indigo-400 group-hover:translate-x-0.5 transition-all" />
-                      )}
-                    </div>
-                  </div>
-                </button>
-
-              </div>
-
-            </div>
-          )}
-
-        </div>
-
-      </div>
-
-      {/* Interactive Google Sign-In Modal */}
-      {showGoogleModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-150">
-          <div className="w-full max-w-md rounded-3xl bg-[#1a1b22] border border-slate-700 shadow-2xl p-6 sm:p-7 text-slate-100 space-y-4">
-            
-            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
-              <div className="flex items-center gap-2">
-                <GoogleIcon />
-                <h3 className="text-sm font-bold text-white font-['Outfit']">
-                  Sign in with Google
-                </h3>
-              </div>
-              <button
-                onClick={() => setShowGoogleModal(false)}
-                className="text-slate-400 hover:text-white"
-              >
-                ✕
-              </button>
-            </div>
-
-            <p className="text-xs text-slate-400">
-              Select an authorized team Gmail address or enter your workspace Google account:
-            </p>
-
-            {/* Quick Gmail Selectors */}
-            <div className="space-y-2">
-              {[
-                { email: 'alex.rivera.dev@gmail.com', name: 'Alex Rivera', role: 'Senior Engineer' },
-                { email: 'sarah.chen.tech@gmail.com', name: 'Sarah Chen', role: 'Tech Lead' },
-                { email: 'priya.patel.ai@gmail.com', name: 'Priya Patel', role: 'AI Researcher' },
-              ].map((acc) => (
-                <button
-                  key={acc.email}
-                  onClick={() => handleGoogleSignIn(acc.email, acc.name)}
-                  disabled={googleLoading}
-                  className="w-full p-2.5 rounded-xl bg-[#22242d] hover:bg-[#2b2e3a] border border-slate-700 text-left text-xs transition-colors flex items-center justify-between"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <img
-                      src={`https://api.dicebear.com/7.x/avataaars/svg?seed=${acc.email}`}
-                      alt={acc.name}
-                      className="w-7 h-7 rounded-full bg-slate-800"
-                    />
-                    <div>
-                      <div className="font-semibold text-white">{acc.name}</div>
-                      <div className="text-[10px] text-slate-400">{acc.email}</div>
-                    </div>
-                  </div>
-                  <span className="text-[9px] uppercase px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-mono">
-                    {acc.role}
-                  </span>
-                </button>
-              ))}
-            </div>
-
-            <div className="pt-2 border-t border-slate-800">
-              <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                Or enter any custom Gmail address:
-              </label>
-              <div className="flex items-center gap-2">
+        {mode === 'credentials' && (
+          <form onSubmit={handleDirectLogin} className="space-y-4">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Email</label>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="email"
-                  value={googleEmailInput}
-                  onChange={(e) => setGoogleEmailInput(e.target.value)}
-                  placeholder="your.name@gmail.com"
-                  className="flex-1 px-3 py-2 rounded-xl bg-[#22242d] border border-slate-700 text-xs text-white focus:outline-none focus:border-pink-500"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@company.com"
+                  className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs focus:outline-none focus:border-slate-800"
+                />
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-bold text-slate-700">Password</label>
+                {supabaseEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setInfo(null);
+                      setMode('recovery');
+                    }}
+                    className="text-[11px] font-semibold text-slate-500 hover:text-slate-900"
+                  >
+                    Forgot password?
+                  </button>
+                )}
+              </div>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••••••"
+                  className="w-full pl-9 pr-9 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs focus:outline-none focus:border-slate-800"
                 />
                 <button
-                  onClick={() => {
-                    if (googleEmailInput.trim()) {
-                      handleGoogleSignIn(googleEmailInput.trim());
-                    }
-                  }}
-                  disabled={!googleEmailInput.trim() || googleLoading}
-                  className="px-4 py-2 rounded-xl bg-pink-600 hover:bg-pink-500 text-white font-bold text-xs disabled:opacity-50"
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  aria-label="Toggle password visibility"
                 >
-                  {googleLoading ? 'Signing in...' : 'Sign In'}
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
             </div>
 
-          </div>
-        </div>
-      )}
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-[#141518] text-white text-xs font-bold hover:bg-slate-800 disabled:opacity-50"
+            >
+              {loading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <ArrowRight className="w-4 h-4" />}
+              <span>{loading ? 'Signing in...' : 'Sign In'}</span>
+            </button>
 
+            <div className="relative py-1">
+              <div className="border-t border-slate-200" />
+              <span className="absolute left-1/2 -translate-x-1/2 -top-1.5 bg-white px-2 text-[10px] font-semibold text-slate-400 uppercase">
+                or
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleGoogleOAuth}
+              disabled={loading}
+              className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-xs font-semibold disabled:opacity-50"
+            >
+              <GoogleIcon />
+              <span>Continue with Google</span>
+            </button>
+
+            {supabaseEnabled && (
+              <p className="text-[11px] text-center text-emerald-700 font-medium">
+                Secured with Supabase Auth (JWKS + MFA)
+              </p>
+            )}
+          </form>
+        )}
+
+        {mode === 'mfa' && (
+          <form onSubmit={handleMfaVerify} className="space-y-4">
+            <p className="text-xs text-slate-600">
+              Enter the 6-digit verification code from your authenticator app to complete sign-in.
+            </p>
+            <div className="relative">
+              <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                required
+                maxLength={6}
+                value={mfaCode}
+                onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, ''))}
+                placeholder="000000"
+                className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm tracking-widest font-mono focus:outline-none focus:border-slate-800"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-[#141518] text-white text-xs font-bold hover:bg-slate-800 disabled:opacity-50"
+            >
+              {loading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+              <span>{loading ? 'Verifying...' : 'Verify Code'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('credentials');
+                setMfaCode('');
+                setError(null);
+              }}
+              className="w-full text-xs text-slate-500 hover:text-slate-800"
+            >
+              Back to Sign In
+            </button>
+          </form>
+        )}
+
+        {mode === 'recovery' && (
+          <form onSubmit={handlePasswordReset} className="space-y-4">
+            <p className="text-xs text-slate-600">
+              Enter your account email and we will send a password recovery link.
+            </p>
+            <div className="relative">
+              <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@company.com"
+                className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs focus:outline-none focus:border-slate-800"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full py-2.5 rounded-xl bg-[#141518] text-white text-xs font-bold hover:bg-slate-800 disabled:opacity-50"
+            >
+              {loading ? 'Sending...' : 'Send Recovery Link'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('credentials');
+                setError(null);
+                setInfo(null);
+              }}
+              className="w-full text-xs text-slate-500 hover:text-slate-800"
+            >
+              Back to Sign In
+            </button>
+          </form>
+        )}
+
+        {mode === 'sandbox' && demoEnabled && (
+          <div className="space-y-3">
+            {[
+              { email: 'sarah.chen@taskflow.dev', roleKey: 'manager_sarah', label: 'Sarah Chen — Tech Lead' },
+              { email: 'marcus.vance@taskflow.dev', roleKey: 'manager_marcus', label: 'Marcus Vance — Operations' },
+              { email: 'alex.dev@taskflow.dev', roleKey: 'employee', label: 'Alex Rivera — Engineer' },
+            ].map((p) => (
+              <button
+                key={p.email}
+                type="button"
+                disabled={Boolean(sandboxLoadingRole)}
+                onClick={() => handleSandboxLaunch(p.email, p.roleKey)}
+                className="w-full flex items-center justify-between p-3.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-800 disabled:opacity-50"
+              >
+                <span>{p.label}</span>
+                {sandboxLoadingRole === p.roleKey ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
+                )}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

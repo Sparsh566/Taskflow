@@ -8,6 +8,7 @@ import TeamDirectory from './components/TeamDirectory';
 import ChatView from './components/ChatView';
 import SettingsView from './components/SettingsView';
 import VerificationModal from './components/VerificationModal';
+import VerificationWorkbench from './components/VerificationWorkbench';
 import CreateTaskModal from './components/CreateTaskModal';
 import SubmitEvidenceModal from './components/SubmitEvidenceModal';
 import BlockerModal from './components/BlockerModal';
@@ -402,23 +403,11 @@ export default function App() {
           )}
 
           {activeTab === 'verification' && (
-            <div className="space-y-6">
-              <h1 className="text-3xl font-black tracking-tight text-slate-900 font-['Outfit']">
-                Work Verification Workbench
-              </h1>
-              <p className="text-xs text-slate-500">
-                Select any task below to inspect code diff heuristics, commit frequency, or deliverable compliance.
-              </p>
-              <TaskBoard
-                tasks={tasks}
-                onSelectTask={(task) => setSelectedTask(task)}
-                onStartTask={handleStartTask}
-                onOpenSubmitEvidence={(task) => setEvidenceTask(task)}
-                onOpenBlockerModal={(task) => setBlockerTask(task)}
-                onOpenCreateTask={() => setShowCreateModal(true)}
-                currentUser={currentUser}
-              />
-            </div>
+            <VerificationWorkbench
+              tasks={tasks}
+              currentUser={currentUser}
+              onRefresh={loadAppTelemetry}
+            />
           )}
 
           {activeTab === 'github' && (

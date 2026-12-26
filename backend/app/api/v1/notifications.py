@@ -18,6 +18,21 @@ def get_user_notifications(
         Notification.user_id == current_user.id
     ).order_by(Notification.created_at.desc()).limit(50).all()
 
+@router.get("/unread-count")
+def get_unread_notification_count(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    count = (
+        db.query(Notification)
+        .filter(
+            Notification.user_id == current_user.id,
+            Notification.is_read == False,
+        )
+        .count()
+    )
+    return {"unread_count": count}
+
 @router.patch("/{notification_id}/read", response_model=NotificationRead)
 def mark_notification_read(
     notification_id: str,
